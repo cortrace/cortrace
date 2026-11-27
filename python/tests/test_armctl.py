@@ -36,6 +36,7 @@ def test_list_shows_the_platforms(capsys):
         "s32k344",
         "s32k358",
         "s32k358-fast",
+        "s32k358-fast-b",
         "stm32f429",
         "stm32h743",
     ]
