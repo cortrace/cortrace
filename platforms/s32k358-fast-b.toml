@@ -1,0 +1,159 @@
+# GROUP B variant of s32k358-fast.toml: the trace on the other five fast pads, PTC1
+# (TRACE_ETM_CLKOUT, ALT12), PTC0 (D0, ALT11), PTD9 (D1, ALT15), PTD8 (D2, ALT12) and
+# PTC17 (D3, ALT13). The first fast group, PTC2 / PTD7 / PTD12 / PTD11 / PTD10, is
+# the QuadSPI 4-bit group (IO0..IO3, SCK); group B is the one NXP lists as coexisting
+# with QuadSPI 4 bit. MSCR number = GPIO number (PTC1 = 65, PTC0 = 64, PTD9 = 105,
+# PTD8 = 104, PTC17 = 81), address = 0x40290240 + 4 * n. Everything else is the same.
+#
+# On the S32K3X8EVB-Q289 these pads go through R2175 (33 ohm, PTC1 to the flash RWDS),
+# R2171 (PTC0), R2172 (PTD9), R2173 (PTD8) and R2325 (0 ohm, PTC17, then R2174 33 ohm)
+# to U27 (S26KL512S HyperFlash, DQ4..DQ7, RWDS). Flash-side test pads: TPAD39 (PTC1),
+# TPAD35, TPAD36, TPAD37, TPAD38. U27 is a HyperFlash and needs all eight DQ and RWDS:
+# it does not work once these resistors are removed (the board boots from the internal
+# flash, so that does not matter).
+#
+# Measured (fly wires to the FPGA, scope probes off, FPGA bitstream with the MMCM
+# sampling clock, MULT 16 = TRACECLK 37.5..75 MHz, IDELAY tap 16, 4-bit, MMCM phase
+# scanned, PRBS and the NuttX stress160 workload with the timing ETM profile):
+#   40 MHz pin   PRBS 100 % over about 5 ns of phase; real ETM clean (lost-sync 0,
+#                overflow 0, 2.5 M balanced calls per second), also at 4 other phases
+#   48 MHz pin   PRBS 100 % over a wide window, but the real ETM is lossy at every
+#                phase (lost-sync about 450 per 0.4 s, overflow 0); cause not found
+#   60 MHz pin   PRBS 55..77 % at every phase; the sampling MMCM loses lock about
+#                300 times per second (0 at 40 and 48 MHz): the TRACECLK that reaches
+#                the FPGA is not a clean clock at 60 MHz (wires or receiver, not scoped)
+#   80 MHz pin   almost no data
+# The 200 MHz oversampling capture of the older bitstreams reported the same 40 MHz
+# link as lossy, so judge these pads with the MMCM sampling clock, not with oversampling.
+# Pin clock = PHI1 / (DIV + 1) / 2; with the NuttX PLL (PHI1 160 MHz) DIV = 1 gives 40 MHz.
+#
+name = "s32k358-fast-b"
+description = "NXP S32K358 on the S32K3X8EVB-Q289, trace on the fast pads of group B: PTC1, PTC0, PTD9, PTD8, PTC17"
+core = "cortex-m7"
+
+[coresight]
+etm = 0xE0041000    # Cortex-M7_0 PPB
+dwt = 0xE0001000
+itm = 0xE0000000
+tpiu = 0x4024A000
+tsgen = 0x4024C000
+
+# Programmed in this order, sink side first. Read from the chip: the shared ETF
+# is 4 KB, the cluster ETMI ETF 2 KB.
+[[coresight.path]]
+kind = "etf"        # shared system ETF, in front of the TPIU
+base = 0x40247000
+[[coresight.path]]
+kind = "funnel"     # funnel 2: only port 0, the cluster ETMI ETF
+base = 0x40243000
+ports = 0x1
+itm_priority = false
+[[coresight.path]]
+kind = "etf"        # cluster ETMI ETF
+base = 0x40244000
+[[coresight.path]]
+kind = "funnel"     # funnel 0: port 0 = Cortex-M7_0 ETMI, port 1 = its ITM
+base = 0x40241000
+
+[trace]
+etm_trace_id = 2
+itm_trace_id = 1
+max_width = 4
+
+[clocks]
+# The usual firmware runs the core at 240 MHz (RM Table 154, option A+). A core that
+# has not been set up runs from the 48 MHz FIRC: pass --sysclk-hz 48e6 then.
+tsgen_hz = 240000000
+sysclk_hz = 240000000
+
+# --- trace clock -----------------------------------------------------------
+# MC_CGM mux 11 (base 0x402D8000) feeds TRACE_CLK. It comes out of reset on FIRC
+# (48 MHz), which needs no PLL and no firmware. It is a software-controlled mux
+# (RM Fig. 124): gate, wait until gated, select, ungate, wait until running. The
+# divider (period = (DIV+1) x input; reset value DE = 1, DIV = 0) is written last:
+# it takes a new value only on a running clock, so DIV_STAT stays set while the mux
+# is gated (seen on the chip).
+# The pin clock is half of TRACE_CLK (the /2 of the RM's clock figures), measured on
+# the scope: DIV 3 gives 6 MHz and DIV 0 gives 24 MHz on TRACE_ETM_CLKOUT. The data
+# changes WITH the clock edge on these pads, so the FPGA has to use its oversampling
+# capture (`cortrace fpga ctrl oversample on`), whose resolution is 5 ns:
+#   FIRC, DIV 1 (this file) 12 MHz  window of 25 ns (sample point 1..5), solid
+#   PLL_PHI1 / 4, DIV 3     20 MHz  window of 10 ns (1..2), decodes clean; needs the
+#                                   PLL running with PHI1 = 160 MHz (SELCTL = 1001b
+#                                   instead of 0000b below, DIV = 3)
+#   FIRC, DIV 0             24 MHz  no window: nothing decodes
+# The standard plus pads are rated for 25 MHz (Table 69) and give triangle waves
+# above about 20 MHz on a loaded line.
+[[on_trace_start]]
+comment = "MC_CGM MUX_11_CSC.CG: gate TRACE_CLK"
+op = "rmw32"
+addr = 0x402D85C0
+set = 0x4
+[[on_trace_start]]
+comment = "MUX_11_CSS.CS == 0: gated"
+op = "poll32"
+addr = 0x402D85C4
+mask = 0x20000
+value = 0
+tries = 100
+required = true
+[[on_trace_start]]
+comment = "MUX_11_CSC.SELCTL = FIRC_CLK"
+op = "rmw32"
+addr = 0x402D85C0
+clear = 0x0F000000
+[[on_trace_start]]
+comment = "MUX_11_CSC.CG: ungate TRACE_CLK"
+op = "rmw32"
+addr = 0x402D85C0
+clear = 0x4
+[[on_trace_start]]
+comment = "MUX_11_CSS.CS == 1: TRACE_CLK running"
+op = "poll32"
+addr = 0x402D85C4
+mask = 0x20000
+tries = 100
+required = true
+
+[[on_trace_start]]
+comment = "MUX_11_DC_0: divider on, DIV = 1 (one atomic write)"
+op = "write32"
+addr = 0x402D85C8
+value = 0x80010000
+[[on_trace_start]]
+comment = "MUX_11_DIV_UPD_STAT.DIV_STAT == 0: divider took it"
+op = "poll32"
+addr = 0x402D85FC
+mask = 0x1
+value = 0
+tries = 100
+required = true
+# --- pads ------------------------------------------------------------------
+# SIUL2 base 0x40290000, MSCRn at 0x240 + 4n (RM p.307). SSS = pin function,
+# OBE = bit 21, DSE = bit 8, SRC = bit 14 (0 = fastest; the reset value of these
+# five is 1, slowest). The datasheet measures the trace timing with DSE = 1, SRC = 0.
+[[on_trace_start]]
+comment = "MSCR65  PTC1  = TRACE_ETM_CLKOUT (ALT12, OBE, DSE)"
+op = "write32"
+addr = 0x40290344
+value = 0x0020010C
+[[on_trace_start]]
+comment = "MSCR64  PTC0  = TRACE_ETM_D0 (ALT11, OBE, DSE)"
+op = "write32"
+addr = 0x40290340
+value = 0x0020010B
+[[on_trace_start]]
+comment = "MSCR105 PTD9  = TRACE_ETM_D1 (ALT15, OBE, DSE)"
+op = "write32"
+addr = 0x402903E4
+value = 0x0020010F
+[[on_trace_start]]
+comment = "MSCR104 PTD8  = TRACE_ETM_D2 (ALT12, OBE, DSE)"
+op = "write32"
+addr = 0x402903E0
+value = 0x0020010C
+[[on_trace_start]]
+comment = "MSCR81  PTC17 = TRACE_ETM_D3 (ALT13, OBE, DSE)"
+op = "write32"
+addr = 0x40290384
+value = 0x0020010D
